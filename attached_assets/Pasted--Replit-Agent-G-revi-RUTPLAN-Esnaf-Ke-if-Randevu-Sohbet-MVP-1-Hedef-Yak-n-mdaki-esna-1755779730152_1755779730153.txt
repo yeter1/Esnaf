@@ -1,0 +1,501 @@
+🔧 Replit Agent Görevi: “RUTPLAN” — Esnaf Keşif + Randevu + Sohbet (MVP)
+1) Hedef
+
+“Yakınımdaki esnafları keşfet, Ara / WhatsApp / Randevu Al / Yol Tarifi ile tek tık aksiyon” odaklı basit, hızlı bir web uygulaması kur.
+MVP modülleri:
+
+Arama + Harita (Leaflet)
+
+Esnaf profili (hizmetler, kampanyalar, yorumlar)
+
+Mesajlaşma (AJAX polling)
+
+Randevu (slot seçimi) + (opsiyonel) kapora yok, sadece rezervasyon
+
+Esnaf paneli (profil/hizmet/çalışma saatleri/kampanya)
+
+Puan–Yorum
+
+Admin mini panel (onay/moderasyon)
+
+Teknoloji: PHP 8, MySQL 8, PDO, Vanilla JS (Fetch API), HTML/CSS, Leaflet (harita, CDN).
+Harici framework yok. Güvenlik: prepared statements, session, basit CSRF.
+
+2) Proje dizin yapısı
+/public
+  index.php
+  search.php            # (opsiyonel) SEO liste sayfası
+  business.php          # esnaf profili
+  login.php
+  register.php
+  logout.php
+  /dashboard            # esnaf paneli
+    index.php
+    services.php
+    campaigns.php
+    schedule.php
+    messages.php
+  /admin
+    index.php
+  /assets
+    /css/styles.css
+    /js/app.js
+    /js/map.js
+    /img
+/api
+  auth.php
+  search.php
+  business.php
+  appointments.php
+  messages.php
+  reviews.php
+  campaigns.php
+/src
+  config.php
+  db.php
+  auth.php
+  utils.php
+  middleware.php
+  /models
+    UserModel.php
+    BusinessModel.php
+    ServiceModel.php
+    CampaignModel.php
+    AppointmentModel.php
+    MessageModel.php
+    ReviewModel.php
+  /templates
+    header.php
+    footer.php
+/database
+  schema.sql
+  seed.sql
+.env.example
+README.md
+
+3) Ortam değişkenleri (.env)
+
+.env kullan; src/config.php bunları okusun.
+
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_NAME=rutplan
+DB_USER=root
+DB_PASS=yourpassword
+BASE_URL=http://localhost:8000
+
+
+src/config.php örneği:
+
+<?php
+// src/config.php
+$env = parse_ini_file(__DIR__ . '/../.env', false, INI_SCANNER_RAW);
+define('DB_HOST', $env['DB_HOST']);
+define('DB_PORT', $env['DB_PORT']);
+define('DB_NAME', $env['DB_NAME']);
+define('DB_USER', $env['DB_USER']);
+define('DB_PASS', $env['DB_PASS']);
+define('BASE_URL', rtrim($env['BASE_URL'], '/'));
+
+
+src/db.php:
+
+<?php
+require_once __DIR__.'/config.php';
+$dsn = "mysql:host=".DB_HOST.";port=".DB_PORT.";dbname=".DB_NAME.";charset=utf8mb4";
+$options = [ PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC ];
+$pdo = new PDO($dsn, DB_USER, DB_PASS, $options);
+
+4) MySQL şeması (database/schema.sql)
+CREATE DATABASE IF NOT EXISTS rutplan CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE rutplan;
+
+CREATE TABLE users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  role ENUM('customer','business','admin') NOT NULL DEFAULT 'customer',
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(160) UNIQUE,
+  phone VARCHAR(32) UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE businesses (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  owner_id INT NOT NULL,
+  name VARCHAR(160) NOT NULL,
+  category VARCHAR(80) NOT NULL,
+  description TEXT,
+  address VARCHAR(255),
+  city VARCHAR(80),
+  district VARCHAR(80),
+  lat DOUBLE NOT NULL,
+  lng DOUBLE NOT NULL,
+  open_hours_json JSON NULL,         -- { "mon":[["09:00","18:00"]], ... }
+  duty_flag TINYINT(1) DEFAULT 0,    -- nöbetçi
+  phone VARCHAR(32),
+  whatsapp VARCHAR(32),
+  verified TINYINT(1) DEFAULT 0,
+  last_online_at TIMESTAMP NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_geo (lat,lng),
+  FULLTEXT idx_name_desc (name, description),
+  FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE services (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  business_id INT NOT NULL,
+  title VARCHAR(160) NOT NULL,
+  description TEXT,
+  price_min INT NULL,
+  price_max INT NULL,
+  duration_min INT NOT NULL DEFAULT 60,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+CREATE TABLE campaigns (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  business_id INT NOT NULL,
+  title VARCHAR(160) NOT NULL,
+  type ENUM('percent','amount','code') NOT NULL DEFAULT 'percent',
+  value INT NOT NULL,
+  code VARCHAR(32) NULL,
+  starts_at DATETIME,
+  ends_at DATETIME,
+  rules_json JSON NULL,
+  active TINYINT(1) DEFAULT 1,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+);
+
+CREATE TABLE appointments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  business_id INT NOT NULL,
+  user_id INT NOT NULL,
+  service_id INT NULL,
+  slot_at DATETIME NOT NULL,
+  status ENUM('pending','confirmed','declined','done','no_show') DEFAULT 'pending',
+  note VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE SET NULL,
+  INDEX idx_slot (business_id, slot_at)
+);
+
+CREATE TABLE chats (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  business_id INT NOT NULL,
+  customer_id INT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_pair (business_id, customer_id),
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (customer_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE messages (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  chat_id INT NOT NULL,
+  sender_role ENUM('customer','business') NOT NULL,
+  body TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+);
+
+CREATE TABLE reviews (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  business_id INT NOT NULL,
+  user_id INT NOT NULL,
+  rating TINYINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  comment TEXT,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+5) Yardımcılar
+
+src/auth.php:
+
+<?php
+function start_session(){ if(session_status()===PHP_SESSION_NONE) session_start(); }
+function current_user(){ start_session(); return $_SESSION['user'] ?? null; }
+function login($user){ start_session(); $_SESSION['user']=$user; }
+function logout(){ start_session(); session_destroy(); }
+function require_role($roles=['customer','business','admin']){
+  $u=current_user(); if(!$u || !in_array($u['role'],$roles)){ header('Location: /public/login.php'); exit; }
+}
+function csrf_token(){ start_session(); if(empty($_SESSION['csrf'])) $_SESSION['csrf']=bin2hex(random_bytes(16)); return $_SESSION['csrf']; }
+function verify_csrf(){ start_session(); if(($_POST['csrf']??'')!==($_SESSION['csrf']??'')) { http_response_code(403); exit('CSRF'); } }
+
+
+src/utils.php (Haversine):
+
+<?php
+function haversine_sql_clause($lat, $lng){
+  // returns SQL fragment computing distance_km
+  return " (6371 * ACOS(COS(RADIANS(:lat)) * COS(RADIANS(lat)) * COS(RADIANS(lng) - RADIANS(:lng)) + SIN(RADIANS(:lat)) * SIN(RADIANS(lat)))) ";
+}
+
+6) API’ler (JSON)
+6.1 Arama /api/search.php
+
+Filtreler: q, category, duty, city, district, lat, lng, radius_km (default 10).
+Çıktı: liste + distance_km.
+
+<?php
+require_once __DIR__.'/../src/db.php';
+require_once __DIR__.'/../src/utils.php';
+
+header('Content-Type: application/json; charset=utf-8');
+
+$q = trim($_GET['q'] ?? '');
+$cat = $_GET['category'] ?? '';
+$duty = isset($_GET['duty']) ? (int)$_GET['duty'] : null;
+$city = $_GET['city'] ?? '';
+$district = $_GET['district'] ?? '';
+$lat = isset($_GET['lat']) ? floatval($_GET['lat']) : null;
+$lng = isset($_GET['lng']) ? floatval($_GET['lng']) : null;
+$radius = isset($_GET['radius_km']) ? floatval($_GET['radius_km']) : 10.0;
+
+$params = [];
+$sql = "SELECT id, name, category, address, city, district, lat, lng, duty_flag, last_online_at, 
+        ".($lat && $lng ? haversine_sql_clause($lat,$lng)." AS distance_km" : "NULL AS distance_km")."
+        FROM businesses WHERE 1=1";
+
+if ($q!==''){ $sql.=" AND MATCH(name,description) AGAINST(:q IN NATURAL LANGUAGE MODE)"; $params[':q']=$q; }
+if ($cat!==''){ $sql.=" AND category = :cat"; $params[':cat']=$cat; }
+if (!is_null($duty)){ $sql.=" AND duty_flag = :duty"; $params[':duty']=$duty; }
+if ($city!==''){ $sql.=" AND city = :city"; $params[':city']=$city; }
+if ($district!==''){ $sql.=" AND district = :district"; $params[':district']=$district; }
+if ($lat && $lng){ $params[':lat']=$lat; $params[':lng']=$lng; $sql.=" HAVING distance_km <= :rad"; $params[':rad']=$radius; $sql.=" ORDER BY distance_km ASC"; }
+else { $sql.=" ORDER BY id DESC"; }
+
+$stmt = $pdo->prepare($sql);
+$stmt->execute($params);
+echo json_encode(['data'=>$stmt->fetchAll()]);
+
+6.2 Esnaf profili /api/business.php?id=...
+
+Döndür: işletme, hizmetler, kampanyalar, son 3 yorum.
+
+<?php
+require_once __DIR__.'/../src/db.php';
+header('Content-Type: application/json; charset=utf-8');
+$id = (int)($_GET['id'] ?? 0);
+
+$b=$pdo->prepare("SELECT * FROM businesses WHERE id=?"); $b->execute([$id]); $biz=$b->fetch();
+$s=$pdo->prepare("SELECT * FROM services WHERE business_id=?"); $s->execute([$id]); $services=$s->fetchAll();
+$c=$pdo->prepare("SELECT * FROM campaigns WHERE business_id=? AND active=1 AND (starts_at IS NULL OR starts_at<=NOW()) AND (ends_at IS NULL OR ends_at>=NOW()) ORDER BY id DESC");
+$c->execute([$id]); $campaigns=$c->fetchAll();
+$r=$pdo->prepare("SELECT r.*, u.name FROM reviews r JOIN users u ON u.id=r.user_id WHERE business_id=? ORDER BY id DESC LIMIT 3");
+$r->execute([$id]); $reviews=$r->fetchAll();
+
+echo json_encode(['business'=>$biz,'services'=>$services,'campaigns'=>$campaigns,'reviews'=>$reviews]);
+
+6.3 Mesajlaşma /api/messages.php
+
+GET ?chat_with_business_id=ID → mesajları getir (ve gerekirse chat oluştur).
+
+POST body: {chat_with_business_id, body} → mesaj gönder. (gönderen rolü current_user.role)
+AJAX polling: 3 sn’de bir.
+
+6.4 Randevu /api/appointments.php
+
+GET ?business_id=ID&date=YYYY-MM-DD → uygun slotları üret (işletmenin open_hours_json + hizmet duration_min basit hesap).
+
+POST body: {business_id, service_id, slot_at, note} → rezervasyon oluştur, status=pending.
+
+6.5 Yorumlar /api/reviews.php
+
+POST {business_id, rating, comment} → randevu sonrası basit ekle (MVP’de doğrulama yok).
+
+Not: api/auth.php (register/login/logout) standart e-posta+şifre ile session açsın; password_hash/password_verify kullan.
+
+7) Sayfalar
+7.1 /public/index.php (Arama + Harita + Liste)
+
+Üst arama alanı (q), kategori ve “Nöbetçi” chip’i.
+
+“📍 Yakınım” düğmesi → geolocation → /api/search çağrısı.
+
+Sol: Leaflet harita, Sağ: kart liste (isim, mesafe, nöbetçi rozeti, şehir/ilçe, “Ara / WhatsApp / Yol Tarifi / Mesaj / Randevu” butonları).
+
+Basit iskelet:
+
+<?php require_once __DIR__.'/../src/auth.php'; ?>
+<?php include __DIR__.'/../src/templates/header.php'; ?>
+<main class="container">
+  <section class="searchbar">
+    <input id="q" placeholder="Usta, kuaför, tamirci...">
+    <select id="category"><option value="">Tüm Türler</option><option>Tesisat</option><option>Kuaför</option></select>
+    <label><input type="checkbox" id="duty"> Nöbetçi</label>
+    <button id="nearbyBtn">Yakınım</button>
+  </section>
+  <section class="grid">
+    <div id="map" style="height:420px;"></div>
+    <div id="list"></div>
+  </section>
+</main>
+<?php include __DIR__.'/../src/templates/footer.php'; ?>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/public/assets/js/map.js"></script>
+
+
+public/assets/js/map.js (özet):
+
+const map = L.map('map').setView([39.92,32.85], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'©OSM'}).addTo(map);
+
+async function runSearch(params){
+  const url = new URL('/api/search.php', window.location.origin);
+  Object.entries(params).forEach(([k,v])=> v!==undefined && v!=='' && url.searchParams.set(k,v));
+  const res = await fetch(url); const j = await res.json();
+  renderList(j.data); renderMarkers(j.data);
+}
+
+function renderMarkers(items){
+  if(window._markers){ window._markers.forEach(m=>map.removeLayer(m)); }
+  window._markers = items.map(it=>{
+    const m = L.marker([it.lat,it.lng]).addTo(map).bindPopup(`<b>${it.name}</b><br>${it.address||''}`);
+    return m;
+  });
+}
+
+function renderList(items){
+  const el = document.getElementById('list');
+  el.innerHTML = items.map(it=>`
+    <div class="card">
+      <h3>${it.name} ${it.duty_flag?' <span class="badge">NÖBETÇİ</span>':''}</h3>
+      <p>${it.city||''} / ${it.district||''} • ${it.distance_km?it.distance_km.toFixed(1)+' km':''}</p>
+      <div class="actions">
+        <a class="btn" href="tel:${it.phone||''}">Ara</a>
+        <a class="btn" target="_blank" href="https://wa.me/${it.whatsapp||''}">WhatsApp</a>
+        <a class="btn" target="_blank" href="https://maps.google.com/?q=${it.lat},${it.lng}">Yol Tarifi</a>
+        <a class="btn" href="/public/business.php?id=${it.id}">Profil</a>
+      </div>
+    </div>`).join('');
+}
+
+document.getElementById('nearbyBtn').onclick = () => {
+  navigator.geolocation.getCurrentPosition(pos=>{
+    runSearch({lat:pos.coords.latitude, lng:pos.coords.longitude, radius_km:10, q:document.getElementById('q').value, category:document.getElementById('category').value, duty:document.getElementById('duty').checked?1:''});
+    map.setView([pos.coords.latitude,pos.coords.longitude],14);
+  });
+};
+
+runSearch({});
+
+7.2 /public/business.php?id=...
+
+İşletme detay, hizmet listesi, kampanya rozetleri, slot seçip randevu alma, sohbet başlatma.
+
+“Ara”, “WhatsApp”, “Yol Tarifi” butonları.
+
+7.3 Esnaf Paneli /public/dashboard/*
+
+index.php: kısa özet (görüntülenme, mesaj, randevu).
+
+services.php: hizmet CRUD.
+
+schedule.php: open_hours_json düzenleyici (hafta günleri + saat aralıkları).
+
+campaigns.php: kampanya CRUD.
+
+messages.php: müşteri ile chat listesi.
+
+7.4 Kimlik
+
+/public/register.php, /public/login.php, /public/logout.php (session).
+
+E-posta/şifre, bcrypt.
+
+8) Örnek: Randevu oluşturma (frontend snippet)
+<form id="apptForm">
+  <input type="datetime-local" name="slot_at" required>
+  <select name="service_id" id="svc"></select>
+  <input type="text" name="note" placeholder="Not (isteğe bağlı)">
+  <input type="hidden" name="business_id" value="<?= (int)$_GET['id'] ?>">
+  <input type="hidden" name="csrf" value="<?= htmlspecialchars(csrf_token()) ?>">
+  <button>Randevu Al</button>
+</form>
+<script>
+document.getElementById('apptForm').addEventListener('submit', async (e)=>{
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await fetch('/api/appointments.php',{ method:'POST', body:fd });
+  const j = await res.json();
+  alert(j.ok ? 'Talebiniz iletildi.' : (j.error||'Hata'));
+});
+</script>
+
+
+/api/appointments.php (POST özet):
+
+<?php
+require_once __DIR__.'/../src/db.php';
+require_once __DIR__.'/../src/auth.php';
+header('Content-Type: application/json');
+start_session(); verify_csrf();
+$user = current_user(); if(!$user){ http_response_code(401); echo json_encode(['error'=>'auth']); exit; }
+
+$biz = (int)($_POST['business_id']??0);
+$svc = (int)($_POST['service_id']??0);
+$slot = $_POST['slot_at']??null;
+$note = trim($_POST['note']??'');
+
+$stmt = $pdo->prepare("INSERT INTO appointments (business_id,user_id,service_id,slot_at,note) VALUES (?,?,?,?,?)");
+$stmt->execute([$biz,$user['id'],$svc,$slot,$note]);
+echo json_encode(['ok'=>true]);
+
+9) Güvenlik ve kalite
+
+Her SQL → PDO prepared.
+
+Formlarda CSRF gizli input.
+
+Parola: password_hash() / password_verify().
+
+Girişe rate limit (basit: IP başına 5/dk).
+
+XSS’ye karşı htmlspecialchars ile çıktı temizliği.
+
+Dosya yükleme yok (MVP), görseller için /assets/img statik.
+
+10) Stil — /public/assets/css/styles.css (çok basit)
+:root{ --brand:#2ecc71; --text:#1d1d1f; --muted:#6b7280; --bg:#f6f7f9; }
+*{ box-sizing:border-box; } body{ margin:0; font:16px/1.5 system-ui; color:var(--text); background:var(--bg); }
+.container{ max-width:1100px; margin:0 auto; padding:16px; }
+.searchbar{ display:flex; gap:8px; align-items:center; padding:8px; background:#fff; border-radius:12px; }
+.grid{ display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-top:12px; }
+.card{ background:#fff; border-radius:12px; padding:12px; box-shadow:0 2px 8px rgba(0,0,0,.05); margin-bottom:10px; }
+.badge{ background:#ff8a00; color:#fff; padding:2px 6px; border-radius:8px; font-size:12px; }
+.btn{ display:inline-block; padding:8px 10px; border-radius:10px; background:var(--brand); color:#fff; text-decoration:none; margin-right:6px; }
+.btn:hover{ filter:brightness(.95); }
+@media (max-width:900px){ .grid{ grid-template-columns:1fr; } #map{ height:300px; } }
+
+11) README.md (kurulum talimatı)
+
+MySQL başlat, database/schema.sql çalıştır.
+
+.env oluştur, değerleri ayarla.
+
+Replit runner: PHP yerel sunucu → php -S 0.0.0.0:8000 -t public
+
+Tarayıcı: ${BASE_URL}/index.php
+
+Seed için database/seed.sql (örnek 2–3 esnaf, hizmet ve kampanya ekle).
+
+12) Test senaryoları
+
+ Yakınım’a tıkla → liste/haritada sonuçlar.
+
+ Profil sayfasında Ara/WhatsApp/Yol Tarifi çalışıyor.
+
+ Kayıt/Giriş → esnaf panelinde hizmet ekle, open_hours gir.
+
+ Randevu POST → appointments kaydı oluşur.
+
+ Mesajlaşma → 2 kullanıcıyla mesaj at, 3 sn polling ile güncellensin.
+
+ Arama: q="tesisat" + duty=1 + radius_km=5 filtreleri doğru.
